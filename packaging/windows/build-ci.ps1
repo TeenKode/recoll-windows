@@ -7,8 +7,8 @@ function Run([string]$exe, [string[]]$arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$exe failed ($LASTEXITCODE)" }
 }
 function Edit([string]$file, [scriptblock]$transform) {
-    $p = Join-Path $root $file
-    [IO.File]::WriteAllText($p, (& $transform ([IO.File]::ReadAllText($p))), [Text.UTF8Encoding]::new($false))
+    $editTarget = Join-Path $root $file
+    [IO.File]::WriteAllText($editTarget, (& $transform ([IO.File]::ReadAllText($editTarget))), [Text.UTF8Encoding]::new($false))
 }
 $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
 Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','--clean-after-build')
