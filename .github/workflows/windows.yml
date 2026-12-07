@@ -1,4 +1,4 @@
-name: Windows x64 installer
+name: Upstream Recoll 1.46.2 Windows x64 installer
 on:
   workflow_dispatch:
   push:
@@ -18,6 +18,50 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout original upstream release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Join-Path $env:RUNNER_TEMP 'recoll-upstream'
+          $tag = 'recoll-v1.46.2'
+          $expected = '561af52d7fe8a4bd55179b2da8117a219c5da5cb'
+          git -c advice.detachedHead=false clone --depth 1 --branch $tag https://framagit.org/medoc92/recoll.git $source
+          if ($LASTEXITCODE -eq 0) {
+            $actual = (git -C $source rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw "Unexpected upstream commit: $actual" }
+            $origin = "Framagit tag $tag ($actual)"
+          } else {
+            # The upstream site also distributes the official release source with a checksum.
+            if (Test-Path $source) { Remove-Item -Recurse -Force $source }
+            $url = 'https://recoll.org/recoll-1.46.2.tar.gz'
+            $archive = Join-Path $env:RUNNER_TEMP 'recoll-1.46.2.tar.gz'
+            Invoke-WebRequest $url -OutFile $archive
+            $checksum = (Invoke-WebRequest "$url.sha256").Content
+            if ($checksum -is [byte[]]) { $checksum = [Text.Encoding]::UTF8.GetString($checksum) }
+            $hash = [regex]::Match([string]$checksum, '(?i)\b[a-f0-9]{64}\b').Value
+            if (!$hash -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $hash) { throw 'Official source checksum mismatch' }
+            $extract = Join-Path $env:RUNNER_TEMP 'recoll-extracted'
+            New-Item -ItemType Directory -Force $extract,$source | Out-Null
+            tar -xzf $archive -C $extract
+            if ($LASTEXITCODE -ne 0) { throw 'Official source extraction failed' }
+            $top = @(Get-ChildItem $extract -Directory)
+            if ($top.Count -ne 1) { throw 'Unexpected upstream archive layout' }
+            if (Test-Path (Join-Path $top[0].FullName 'src/RECOLL-VERSION.txt')) {
+              Copy-Item (Join-Path $top[0].FullName '*') $source -Recurse -Force
+            } elseif (Test-Path (Join-Path $top[0].FullName 'RECOLL-VERSION.txt')) {
+              New-Item -ItemType Directory -Force "$source/src" | Out-Null
+              Copy-Item (Join-Path $top[0].FullName '*') "$source/src" -Recurse -Force
+            } else { throw 'Official source version file missing' }
+            $origin = "$url (SHA256 $hash)"
+          }
+          $version = (Get-Content "$source/src/RECOLL-VERSION.txt" -Raw).Trim()
+          if ($version -ne '1.46.2') { throw "Unexpected upstream version $version" }
+          if (-not (Test-Path "$source/src/qmake/librecoll.pro")) { throw 'Upstream archive missing native Windows qmake files' }
+          New-Item -ItemType Directory -Force "$source/packaging/windows" | Out-Null
+          Copy-Item packaging/windows/build-ci.ps1 "$source/packaging/windows/"
+          "RECOLL_SOURCE_ROOT=$source" >> $env:GITHUB_ENV
+          "RECOLL_SOURCE_ORIGIN=$origin" >> $env:GITHUB_ENV
+          Write-Host "Building $origin"
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.2'
@@ -40,11 +84,18 @@ jobs:
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
           }
-          ./packaging/windows/build-ci.ps1
+          & "$env:RECOLL_SOURCE_ROOT/packaging/windows/build-ci.ps1"
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE/dist" | Out-Null
+          Copy-Item "$env:RECOLL_SOURCE_ROOT/dist/*-setup.exe" "$env:GITHUB_WORKSPACE/dist/"
+          $env:RECOLL_SOURCE_ORIGIN | Set-Content "$env:GITHUB_WORKSPACE/dist/source-origin.txt"
+          Get-ChildItem "$env:GITHUB_WORKSPACE/dist/*-setup.exe" | Get-FileHash -Algorithm SHA256 | Format-List | Out-File "$env:GITHUB_WORKSPACE/dist/SHA256.txt"
       - name: Upload tested installer
         uses: actions/upload-artifact@v4
         with:
           name: recoll-win64-installer
-          path: dist/*-setup.exe
+          path: |
+            dist/*-setup.exe
+            dist/source-origin.txt
+            dist/SHA256.txt
           if-no-files-found: error
           retention-days: 30
