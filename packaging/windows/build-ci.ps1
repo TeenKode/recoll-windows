@@ -11,7 +11,7 @@ function Edit([string]$file, [scriptblock]$transform) {
     [IO.File]::WriteAllText($editTarget, (& $transform ([IO.File]::ReadAllText($editTarget))), [Text.UTF8Encoding]::new($false))
 }
 $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
-Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','--clean-after-build')
+Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','libmagic:x64-windows','--clean-after-build')
 $dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
 $kit = 'Desktop_Qt_6_8_2_MSVC2022_64bit-Release'
 Get-ChildItem "$dep/lib" -Filter '*.lib' | ForEach-Object { Write-Host "Installed library: $($_.Name)" }
@@ -35,7 +35,7 @@ foreach ($p in @('src/qmake/librecoll.pro','src/qmake/recollindex.pro','src/qmak
         param($s)
         $lines = $s -split '\r?\n'
         $lines = $lines | Where-Object {
-            $_ -notmatch '\$\$RECOLLDEPS/(?:msvc/)?(?:xapian-core|zlib-1\.2\.11|libxslt|libxml2|wlibiconv)' -and
+            $_ -notmatch '\$\$RECOLLDEPS/(?:msvc/)?(?:xapian-core|zlib-1\.2\.11|libxslt|libxml2|wlibiconv|libmagic|regex)' -and
             $_ -notmatch '\$\$PWD/(?:\.\./qmake/)?build/libxapian/' -and
             $_ -notmatch '^\s*DEFINES \+= USING_STATIC_LIBICONV'
         }
@@ -47,7 +47,7 @@ foreach ($p in @('src/qmake/librecoll.pro','src/qmake/recollindex.pro','src/qmak
         }
         $s += $nl + 'win32 {' + $nl + ' INCLUDEPATH += "' + $dep + '/include"' + $nl
         if ($p -ne 'src/qmake/librecoll.pro') {
-            foreach ($group in @('xapian,libxapian','libxml2,xml2','libxslt,xslt','iconv,libiconv','zlib,zlib1,libz,z')) {
+            foreach ($group in @('xapian,libxapian','libxml2,xml2','libxslt,xslt','iconv,libiconv','zlib,zlib1,libz,z','magic,libmagic')) {
                 $f = $null
                 foreach ($name in $group.Split(',')) {
                     $f = Get-ChildItem "$dep/lib" -Filter "$name.lib" | Select-Object -First 1
@@ -85,6 +85,16 @@ foreach ($dir in @($stage,$filters,"$share/examples/windows","$share/images","$s
 foreach ($name in @('recollindex','recollq','rclstartw')) { Copy-Item "src/qmake/build/$name/$kit/release/$name.exe" $stage }
 Copy-Item "src/qtgui/build/$kit/release/recoll.exe" $stage
 Copy-Item "$dep/bin/*.dll" $stage
+$magicHeader = Join-Path $dep 'include/magic.h'
+if (!(Test-Path $magicHeader)) { throw "libmagic header missing after vcpkg install: $magicHeader" }
+$magicDictionary = Get-ChildItem (Join-Path $dep 'share') -Filter 'magic.mgc' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$magicDictionary) { throw 'libmagic magic.mgc dictionary missing after vcpkg install' }
+Copy-Item $magicDictionary.FullName (Join-Path $share 'magic.mgc') -Force
+$magicLibrary = Get-ChildItem (Join-Path $dep 'lib') -Filter '*magic*.lib' | Select-Object -First 1
+if (!$magicLibrary) { throw 'libmagic import/static library missing after vcpkg install' }
+Write-Host "Using libmagic header: $magicHeader"
+Write-Host "Using libmagic library: $($magicLibrary.FullName)"
+Write-Host "Using libmagic dictionary: $($magicDictionary.FullName)"
 Copy-Item src/sampleconf/* "$share/examples" -Recurse -Force
 Copy-Item src/windows/recoll.conf,src/windows/mimeconf,src/windows/mimeview "$share/examples/windows"
 Copy-Item src/filters/* $filters -Recurse -Force
