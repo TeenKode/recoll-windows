@@ -104,13 +104,13 @@ Copy-Item src/desktop/recoll.ico $share
 Copy-Item src/COPYING "$stage/COPYING.txt"
 Get-ChildItem "src/qtgui/build/$kit" -Filter '*.qm' -Recurse | Copy-Item -Destination "$share/translations" -Force
 Run 'windeployqt.exe' @('--release','--compiler-runtime',"$stage/recoll.exe")
-# The bundled Python interpreter runs document filters.
-Invoke-WebRequest 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile "$env:RUNNER_TEMP/python.zip"
-Expand-Archive "$env:RUNNER_TEMP/python.zip" "$filters/python" -Force
-$pth = "$filters/python/python312._pth"
-Add-Content -Path $pth -Value ".."
-Add-Content -Path $pth -Value "Lib/site-packages"
-Run 'python.exe' @('-m','pip','install','--disable-pip-version-check','--target',"$filters/python/Lib/site-packages",'lxml','olefile','pillow')
+# Bundle the same full CPython runtime used by the filter scripts, including pip and site-packages.
+$hostPython = (Get-Command python.exe).Source
+$hostPythonRoot = Split-Path $hostPython
+Run $hostPython @('-m','pip','install','--disable-pip-version-check','lxml','olefile','pillow')
+New-Item -ItemType Directory -Force "$filters/python" | Out-Null
+Copy-Item "$hostPythonRoot/*" "$filters/python" -Recurse -Force
+Run "$filters/python/python.exe" @('-c','import lxml, olefile, PIL; print("Bundled Python filters: OK")')
 # Isolated PDF and OCR utilities.
 $tools = Join-Path $env:RUNNER_TEMP 'recoll-tools'
 Run 'conda.exe' @('create','-y','-p',$tools,'-c','conda-forge','--override-channels','poppler','tesseract')
@@ -146,10 +146,37 @@ $cfg = Join-Path $test 'настройки'
 $docs = Join-Path $test 'документы'
 New-Item -ItemType Directory -Force $cfg,$docs | Out-Null
 'проверка персональных данных uniquerecolltoken' | Set-Content "$docs/согласие.txt" -Encoding utf8
-('topdirs = "' + $docs.Replace('\','/') + '"') | Set-Content "$cfg/recoll.conf" -Encoding utf8
+$ocrFixture = @'
+import os, sys
+from PIL import Image, ImageDraw, ImageFont
+outdir = sys.argv[1]
+image = Image.new("RGB", (1900, 420), "white")
+draw = ImageDraw.Draw(image)
+font = ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf", 68)
+draw.text((45, 90), "Проверка распознавания персональных данных", fill="black", font=font)
+draw.text((45, 210), "Recoll OCR fixture 2026", fill="black", font=font)
+png = os.path.join(outdir, "ocr-fixture.png")
+image.save(png)
+image.save(os.path.join(outdir, "скан согласия.pdf"), "PDF", resolution=180)
+'@
+$ocrFixture | Set-Content "$test/create-ocr-fixture.py" -Encoding utf8
+Run "$filters/python/python.exe" @("$test/create-ocr-fixture.py",$docs)
+$ocrText = & "$poppler/Library/bin/tesseract.exe" "$docs/ocr-fixture.png" stdout -l rus+eng
+if ($LASTEXITCODE -ne 0 -or ($ocrText -join ' ') -notmatch 'персональных') { throw "Tesseract Russian OCR smoke test failed: $ocrText" }
+@"
+topdirs = "$($docs.Replace('\','/'))"
+pdfocr = 1
+ocrprogs = tesseract
+tesseractlang = rus+eng
+tesseractcmd = $($poppler.Replace('\','/'))/Library/bin/tesseract.exe
+indexstemminglanguages = russian english
+"@ | Set-Content "$cfg/recoll.conf" -Encoding utf8
+$env:PATH = "$filters/python;$poppler/Library/bin;$env:PATH"
 Run "$stage/recollindex.exe" @('-c',$cfg)
 $result = & "$stage/recollq.exe" -c $cfg uniquerecolltoken
 if ($LASTEXITCODE -ne 0 -or ($result -join $nl) -notmatch 'согласие|%D1%81') { throw "Cyrillic index/search smoke test failed: $result" }
+$ocrResult = & "$stage/recollq.exe" -c $cfg персональных
+if ($LASTEXITCODE -ne 0 -or !$ocrResult -or ($ocrResult -join $nl) -notmatch 'скан|%D1%81') { throw "Recoll scanned-PDF OCR integration test failed: $ocrResult" }
 $version = (Get-Content src/RECOLL-VERSION.txt -Raw).Trim()
 $version = "$version-ci.$env:GITHUB_RUN_NUMBER"
 $iss = @"
