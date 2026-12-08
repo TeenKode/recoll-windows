@@ -14,6 +14,7 @@ $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
 Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','--clean-after-build')
 $dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
 $kit = 'Desktop_Qt_6_8_2_MSVC2022_64bit-Release'
+Get-ChildItem "$dep/lib" -Filter '*.lib' | ForEach-Object { Write-Host "Installed library: $($_.Name)" }
 Copy-Item src/common/autoconfig-win.h src/common/autoconfig.h -Force
 Edit 'src/common/autoconfig.h' { param($s) $s.Replace('#define ICONV_CONST','#define ICONV_CONST ').Replace('#define RCL_USE_ASPELL 1','#undef RCL_USE_ASPELL') }
 Copy-Item src/qtgui/recoll.pro.in src/qtgui/recoll.pro -Force
@@ -46,13 +47,13 @@ foreach ($p in @('src/qmake/librecoll.pro','src/qmake/recollindex.pro','src/qmak
         }
         $s += $nl + 'win32 {' + $nl + ' INCLUDEPATH += "' + $dep + '/include"' + $nl
         if ($p -ne 'src/qmake/librecoll.pro') {
-            foreach ($group in @('xapian,libxapian','libxml2,xml2','libxslt,xslt','iconv,libiconv','zlib,zlib1')) {
+            foreach ($group in @('xapian,libxapian','libxml2,xml2','libxslt,xslt','iconv,libiconv','zlib,zlib1,libz,z')) {
                 $f = $null
                 foreach ($name in $group.Split(',')) {
                     $f = Get-ChildItem "$dep/lib" -Filter "$name.lib" | Select-Object -First 1
                     if ($f) { break }
                 }
-                if (!$f) { throw "Missing dependency: $group" }
+                if (!$f) { Get-ChildItem "$dep/lib" -Filter "*.lib" | ForEach-Object { Write-Host $_.Name }; throw "Missing dependency: $group" }
                 $s += ' LIBS += "' + $f.FullName.Replace('\','/') + '"' + $nl
             }
             $s += ' QMAKE_LFLAGS += /MANIFEST:EMBED /MANIFESTINPUT:"' + $manifest.Replace('\','/') + '"' + $nl
