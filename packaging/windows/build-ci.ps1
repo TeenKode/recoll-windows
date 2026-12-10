@@ -37,6 +37,42 @@ $patchText = [IO.File]::ReadAllText($xpatch)
 $patchText = [regex]::Replace($patchText, '(?m)^(diff --git a/|--- a/|\+\+\+ b/)xapian-core/', '$1')
 $patchText = [regex]::Replace($patchText, '(?m)^(diff --git .* b/)xapian-core/', '$1')
 [IO.File]::WriteAllText((Join-Path $xport 'recoll-unicode.patch'), $patchText, [Text.UTF8Encoding]::new($false))
+# Refresh the vcpkg zlib detection patch for Xapian 1.4.31 (zlib probing moved out of the backend case).
+$configurePatch = @'
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -837,24 +837,10 @@
+ esac
+ XAPIAN_BACKEND_ENABLE([remote], [$default_enable_backend_remote], [yes (except for MSDOS)])
+ 
+-save_LIBS=$LIBS
+-LIBS=
+-dnl We use zlib in stemtest for reading compressed word lists, and for
+-dnl compressing tags in chert and glass.
+-
+-dnl Check for zlib.h.
+-AC_CHECK_HEADERS([zlib.h], [], [
+-  AC_MSG_ERROR([zlib.h not found - required for chert and glass (you may need to install the zlib1g-dev or zlib-devel package)])
+-  ], [ ])
+-
+-dnl Check for zlibVersion - normally it's in -lz but the mingw build needs -lzlib or -lzdll.
+-AC_SEARCH_LIBS([zlibVersion], [z zlib zdll], [], [
+-  AC_MSG_ERROR([zlibVersion() not found in -lz, -lzlib, or -lzdll - required for glass (you may need to install the zlib1g-dev or zlib-devel package)])
+-  ])
+-
+-ZLIB_LIBS=$LIBS
+-AC_SUBST([ZLIB_LIBS])
+-LIBS=$save_LIBS
++dnl Resolve zlib using the vcpkg pkg-config metadata for MSVC.
++PKG_CHECK_MODULES([ZLIB], [zlib], [], [AC_MSG_ERROR([zlib library not found])])
++CPPFLAGS="$CPPFLAGS $ZLIB_CFLAGS"
++AC_SUBST([ZLIB_LIBS])
+ 
+ dnl Save and empty LIBS while we probe for libraries to link libxapian against
+ dnl so we can just use AC_SEARCH_LIBS then copy LIBS to XAPIAN_LIBS and restore
+'@
+[IO.File]::WriteAllText((Join-Path $xport 'configure.diff'), ($configurePatch.Replace("`r`n", "`n").TrimEnd("`r", "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 $manifestPath = Join-Path $xport 'vcpkg.json'
 $xm = Get-Content $manifestPath -Raw | ConvertFrom-Json
 $xm.version = '1.4.31'
