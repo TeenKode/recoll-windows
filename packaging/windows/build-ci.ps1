@@ -14,6 +14,15 @@ $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
 Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','libmagic:x64-windows','--clean-after-build')
 $dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
 $kit = 'Desktop_Qt_6_8_2_MSVC2022_64bit-Release'
+# vcpkg's libxml2 headers are installed below include/libxml2, unlike the upstream SDK.
+$includeDirs = @("$dep/include")
+foreach ($header in @('libxml/parser.h','libxslt/xslt.h','magic.h','xapian.h','zlib.h','iconv.h')) {
+    $candidate = @("$dep/include", "$dep/include/libxml2", "$dep/include/libxslt") | Where-Object { Test-Path (Join-Path $_ $header) } | Select-Object -First 1
+    if (!$candidate) { throw "Missing required header $header under $dep/include" }
+    $includeDirs += $candidate
+    Write-Host "Dependency header $header : $candidate"
+}
+$includeDirs = @($includeDirs | Select-Object -Unique)
 Get-ChildItem "$dep/lib" -Filter '*.lib' | ForEach-Object { Write-Host "Installed library: $($_.Name)" }
 Copy-Item src/common/autoconfig-win.h src/common/autoconfig.h -Force
 Edit 'src/common/autoconfig.h' { param($s) $s.Replace('#define ICONV_CONST','#define ICONV_CONST ').Replace('#define RCL_USE_ASPELL 1','#undef RCL_USE_ASPELL') }
@@ -45,7 +54,8 @@ foreach ($p in @('src/qmake/librecoll.pro','src/qmake/recollindex.pro','src/qmak
             $s = $s -replace '(?m)^@.*$', ''
             $s = $s.Replace('@srcdir@','.')
         }
-        $s += $nl + 'win32 {' + $nl + ' INCLUDEPATH += "' + $dep + '/include"' + $nl
+        $s += $nl + 'win32 {' + $nl
+        foreach ($inc in $includeDirs) { $s += ' INCLUDEPATH += "' + $inc.Replace('\','/') + '"' + $nl }
         if ($p -ne 'src/qmake/librecoll.pro') {
             foreach ($group in @('xapian,libxapian','libxml2,xml2','libxslt,xslt','iconv,libiconv','zlib,zlib1,libz,z','magic,libmagic')) {
                 $f = $null
@@ -175,8 +185,8 @@ $env:PATH = "$filters/python;$poppler/Library/bin;$env:PATH"
 Run "$stage/recollindex.exe" @('-c',$cfg)
 $result = & "$stage/recollq.exe" -c $cfg uniquerecolltoken
 if ($LASTEXITCODE -ne 0 -or ($result -join $nl) -notmatch 'согласие|%D1%81') { throw "Cyrillic index/search smoke test failed: $result" }
-$ocrResult = & "$stage/recollq.exe" -c $cfg персональных
-if ($LASTEXITCODE -ne 0 -or !$ocrResult -or ($ocrResult -join $nl) -notmatch 'скан|%D1%81') { throw "Recoll scanned-PDF OCR integration test failed: $ocrResult" }
+$ocrResult = & "$stage/recollq.exe" -c $cfg распознавания
+if ($LASTEXITCODE -ne 0 -or !$ocrResult -or ($ocrResult -join $nl) -notmatch 'скан|%D1%81%D0%BA%D0%B0%D0%BD') { throw "Recoll scanned-PDF OCR integration test failed: $ocrResult" }
 $version = (Get-Content src/RECOLL-VERSION.txt -Raw).Trim()
 $version = "$version-ci.$env:GITHUB_RUN_NUMBER"
 $iss = @"
