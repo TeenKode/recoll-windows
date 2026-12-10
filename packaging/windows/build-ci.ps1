@@ -31,8 +31,15 @@ $header = Get-Content src/utils/execmd.h -Raw
 $decl = [regex]::Match($header, '(?s)\bstatic\s+bool\s+backtick\s*\(([^;]*?)\)\s*;')
 if (!$decl.Success) { throw 'Cannot locate ExecCmd::backtick declaration' }
 $signature = $decl.Groups[1].Value.Trim()
-# Only accept the known two-argument API; preserve the upstream implementation.
-if ($signature -notmatch '^\s*(?:const\s+)?(?:std::)?vector\s*<\s*(?:std::)?string\s*>\s*(?:const\s*)?&?\s*\w+\s*,\s*(?:std::)?string\s*&\s*\w+\s*
+$signature = $signature -replace '(\w+)\s*,', 'cmd,' -replace '(\w+)\s*\z', 'out'
+Edit 'src/windows/execmd_w.cpp' {
+    param($s)
+    $pattern = '(?s)\bbool\s+ExecCmd::backtick\s*\([^)]*\)'
+    if ([regex]::Matches($s, $pattern).Count -ne 1) { throw 'Unexpected Windows backtick definition' }
+    Write-Host "Windows backtick signature: $signature"
+    [regex]::Replace($s, $pattern, "bool ExecCmd::backtick($signature)")
+}
+Copy-Item src/qtgui/recoll.pro.in src/qtgui/recoll.pro -Force
 $nl = [Environment]::NewLine
 $manifest = Join-Path $root 'packaging/windows/utf8.manifest'
 @'
