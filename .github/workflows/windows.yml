@@ -2,7 +2,7 @@ name: Upstream Recoll 1.46.2 Windows x64 installer
 on:
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [master, 'next/xapian-unicode']
     paths:
       - 'src/**'
       - 'packaging/windows/**'
