@@ -184,7 +184,8 @@ image.save(os.path.join(outdir, "скан согласия.pdf"), "PDF", resolut
 '@
 $ocrFixture | Set-Content "$test/create-ocr-fixture.py" -Encoding utf8
 Run "$filters/python/python.exe" @("$test/create-ocr-fixture.py",$docs)
-$ocrText = & "$poppler/Library/bin/tesseract.exe" "$docs/ocr-fixture.png" stdout -l rus+eng
+# Feed the image through a binary stream to avoid the Windows narrow argv path conversion.
+$ocrText = & "$filters/python/python.exe" -c 'import subprocess,sys; p=subprocess.run([sys.argv[1],"stdin","stdout","-l","rus+eng"],input=open(sys.argv[2],"rb").read(),stdout=subprocess.PIPE); sys.stdout.buffer.write(p.stdout); sys.exit(p.returncode)' "$poppler/Library/bin/tesseract.exe" "$docs/ocr-fixture.png"
 if ($LASTEXITCODE -ne 0 -or ($ocrText -join ' ') -notmatch 'персональных') { throw "Tesseract Russian OCR smoke test failed: $ocrText" }
 @"
 topdirs = "$($docs.Replace('\','/'))"
