@@ -45,13 +45,19 @@ $xm | ConvertTo-Json -Depth 20 | Set-Content $manifestPath -Encoding utf8NoBOM
 $portPath = Join-Path $xport 'portfile.cmake'
 $recipe = [IO.File]::ReadAllText($portPath)
 $sha512 = (Get-FileHash $xarchive -Algorithm SHA512).Hash.ToLowerInvariant()
-$recipe = [regex]::Replace($recipe, '(?i)(SHA512\s+)[0-9a-f]{128}', ('1' + $sha512))
+$shaPattern = '(?im)^[ \t]*SHA512[ \t]+[0-9a-f]{128}[ \t]*\r?$'
+if ([regex]::Matches($recipe, $shaPattern).Count -ne 1) { throw 'Unexpected Xapian SHA512 recipe layout' }
+$recipe = [regex]::Replace($recipe, $shaPattern, "    SHA512 $sha512")
+if ($recipe -notmatch ('(?im)^[ \t]*SHA512[ \t]+' + $sha512 + '[ \t]*\r?$')) { throw 'Failed to set Xapian recipe SHA512' }
 # Seed vcpkg's verified download cache; the recipe still checks SHA512.
 $downloads = Join-Path $env:VCPKG_INSTALLATION_ROOT 'downloads'
 New-Item -ItemType Directory -Force $downloads | Out-Null
 Copy-Item $xarchive (Join-Path $downloads 'xapian-core-1.4.31.tar.xz') -Force
 if ($recipe -notmatch 'PATCHES\s+configure\.diff') { throw 'Unexpected vcpkg Xapian recipe layout' }
-$recipe = $recipe -replace '(PATCHES\s+)(configure\.diff)', ('$1recoll-unicode.patch' + [Environment]::NewLine + '        $2')
+$patchPattern = '(?m)^([ \t]*)configure\.diff[ \t]*\r?$'
+if ([regex]::Matches($recipe, $patchPattern).Count -ne 1) { throw 'Unexpected configure.diff entry' }
+$recipe = [regex]::Replace($recipe, $patchPattern, ('        recoll-unicode.patch' + [Environment]::NewLine + '        configure.diff'))
+if ($recipe -notmatch '(?m)^\s*recoll-unicode\.patch\s*$') { throw 'Failed to register Unicode patch in recipe' }
 [IO.File]::WriteAllText($portPath, $recipe, [Text.UTF8Encoding]::new($false))
 Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','libmagic:x64-windows',"--overlay-ports=$overlay",'--clean-after-build')
 $dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
