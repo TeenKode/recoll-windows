@@ -11,22 +11,53 @@ function Edit([string]$file, [scriptblock]$transform) {
     [IO.File]::WriteAllText($editTarget, (& $transform ([IO.File]::ReadAllText($editTarget))), [Text.UTF8Encoding]::new($false))
 }
 $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
-Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','libmagic:x64-windows','--clean-after-build')
-$dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
-# Build the upstream Unicode-enabled Xapian using Recoll's own qmake project.
-$depsRoot = Join-Path (Split-Path $root -Parent) 'recolldeps/msvc'
-New-Item -ItemType Directory -Force $depsRoot | Out-Null
-$xsrc = Join-Path $env:RUNNER_TEMP 'xapian-unicode-source'
-Run 'git.exe' @('clone','--depth','1','--branch','v1.4.31','https://github.com/xapian/xapian.git',$xsrc)
+# Reuse the tested vcpkg MSVC build recipe, but pin Xapian and apply the Recoll author's patch.
+$overlay = Join-Path $env:RUNNER_TEMP 'recoll-vcpkg-overlay'
+$xport = Join-Path $overlay 'xapian'
+New-Item -ItemType Directory -Force $xport | Out-Null
+Copy-Item (Join-Path $env:VCPKG_INSTALLATION_ROOT 'ports/xapian/*') $xport -Recurse -Force
+$xarchive = Join-Path $env:RUNNER_TEMP 'xapian-core-1.4.31.tar.xz'
+$expected = 'fecf609ea2efdc8a64be369715aac733336a11f7480a6545244964ae6bc80811'
+foreach ($url in @('https://oligarchy.co.uk/xapian/1.4.31/xapian-core-1.4.31.tar.xz','https://ftp.lfs-matrix.net/pub/blfs/conglomeration/xapian/xapian-core-1.4.31.tar.xz','https://mirror.freedif.org/pub/blfs/conglomeration/xapian/xapian-core-1.4.31.tar.xz')) {
+    try {
+        Invoke-WebRequest $url -OutFile $xarchive -TimeoutSec 120
+        if ((Get-FileHash $xarchive -Algorithm SHA256).Hash -ne $expected) { throw 'Xapian SHA256 mismatch' }
+        break
+    } catch {
+        Write-Warning "Xapian download failed: $_"
+        Remove-Item $xarchive -Force -ErrorAction SilentlyContinue
+    }
+}
+if (!(Test-Path $xarchive)) { throw 'Unable to obtain verified Xapian 1.4.31 source' }
 $xpatch = Join-Path $env:RUNNER_TEMP 'xapian-unicode.patch'
 Invoke-WebRequest 'https://framagit.org/medoc92/xapian-core-unicode-filenames/-/raw/ddf686fb5e001e841127426f4b15eab3f504e92d/xapian-core-unicode-filenames.patch' -OutFile $xpatch
-Push-Location $xsrc
-try {
-    Run 'git.exe' @('apply','--check',$xpatch)
-    Run 'git.exe' @('apply',$xpatch)
-} finally { Pop-Location }
-Copy-Item "$xsrc/xapian-core" "$depsRoot/xapian-core" -Recurse -Force
-
+if ((Get-FileHash $xpatch -Algorithm SHA256).Hash -ne '5d1f76265da0c5b199de23ef31d6ec897a0273d49025b66e704baecfb1d15cb7') { throw 'Original Recoll Unicode patch SHA256 mismatch' }
+# The release tarball is rooted at xapian-core, not the parent Git repository.
+$patchText = [IO.File]::ReadAllText($xpatch)
+$patchText = [regex]::Replace($patchText, '(?m)^(diff --git a/|--- a/|\+\+\+ b/)xapian-core/', '$1')
+$patchText = [regex]::Replace($patchText, '(?m)^(diff --git .* b/)xapian-core/', '$1')
+[IO.File]::WriteAllText((Join-Path $xport 'recoll-unicode.patch'), $patchText, [Text.UTF8Encoding]::new($false))
+$manifestPath = Join-Path $xport 'vcpkg.json'
+$xm = Get-Content $manifestPath -Raw | ConvertFrom-Json
+$xm.version = '1.4.31'
+$xm.'port-version' = 0
+$xm | ConvertTo-Json -Depth 20 | Set-Content $manifestPath -Encoding utf8NoBOM
+$portPath = Join-Path $xport 'portfile.cmake'
+$recipe = [IO.File]::ReadAllText($portPath)
+$sha512 = (Get-FileHash $xarchive -Algorithm SHA512).Hash.ToLowerInvariant()
+$recipe = [regex]::Replace($recipe, '(?i)(SHA512\s+)[0-9a-f]{128}', ('1' + $sha512))
+# Seed vcpkg's verified download cache; the recipe still checks SHA512.
+$downloads = Join-Path $env:VCPKG_INSTALLATION_ROOT 'downloads'
+New-Item -ItemType Directory -Force $downloads | Out-Null
+Copy-Item $xarchive (Join-Path $downloads 'xapian-core-1.4.31.tar.xz') -Force
+if ($recipe -notmatch 'PATCHES\s+configure\.diff') { throw 'Unexpected vcpkg Xapian recipe layout' }
+$recipe = $recipe -replace '(PATCHES\s+)(configure\.diff)', ('$1recoll-unicode.patch' + [Environment]::NewLine + '        $2')
+[IO.File]::WriteAllText($portPath, $recipe, [Text.UTF8Encoding]::new($false))
+Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','libmagic:x64-windows',"--overlay-ports=$overlay",'--clean-after-build')
+$dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
+$xversion = Get-Content "$dep/include/xapian/version.h" -Raw
+if ($xversion -notmatch '(?m)^\s*#\s*define\s+XAPIAN_VERSION\s+"1\.4\.31"') { throw 'Expected Xapian 1.4.31 headers' }
+Write-Host 'Using Xapian 1.4.31 with verified Recoll Unicode patch'
 $kit = 'Desktop_Qt_6_8_2_MSVC2022_64bit-Release'
 # vcpkg's libxml2 headers are installed below include/libxml2, unlike the upstream SDK.
 $includeDirs = @("$dep/include")
