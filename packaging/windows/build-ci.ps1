@@ -13,6 +13,20 @@ function Edit([string]$file, [scriptblock]$transform) {
 $vcpkg = Join-Path $env:VCPKG_INSTALLATION_ROOT 'vcpkg.exe'
 Run $vcpkg @('install','xapian:x64-windows','zlib:x64-windows','libxml2:x64-windows','libxslt:x64-windows','libiconv:x64-windows','libmagic:x64-windows','--clean-after-build')
 $dep = (Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows').Replace('\','/')
+# Build the upstream Unicode-enabled Xapian using Recoll's own qmake project.
+$depsRoot = Join-Path (Split-Path $root -Parent) 'recolldeps/msvc'
+New-Item -ItemType Directory -Force $depsRoot | Out-Null
+$xsrc = Join-Path $env:RUNNER_TEMP 'xapian-unicode-source'
+Run 'git.exe' @('clone','--depth','1','--branch','v1.4.31','https://github.com/xapian/xapian.git',$xsrc)
+$xpatch = Join-Path $env:RUNNER_TEMP 'xapian-unicode.patch'
+Invoke-WebRequest 'https://framagit.org/medoc92/xapian-core-unicode-filenames/-/raw/ddf686fb5e001e841127426f4b15eab3f504e92d/xapian-core-unicode-filenames.patch' -OutFile $xpatch
+Push-Location $xsrc
+try {
+    Run 'git.exe' @('apply','--check',$xpatch)
+    Run 'git.exe' @('apply',$xpatch)
+} finally { Pop-Location }
+Copy-Item "$xsrc/xapian-core" "$depsRoot/xapian-core" -Recurse -Force
+
 $kit = 'Desktop_Qt_6_8_2_MSVC2022_64bit-Release'
 # vcpkg's libxml2 headers are installed below include/libxml2, unlike the upstream SDK.
 $includeDirs = @("$dep/include")
